@@ -1,4 +1,3 @@
 __pycache__/
 *.py[cod]
 .env
-seen_items.json
