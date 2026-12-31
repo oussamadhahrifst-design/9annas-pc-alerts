@@ -93,6 +93,12 @@ def scrape_listings():
             if len(text) > 20 and PRICE_RE.search(text):
                 break
 
+        # Keep only genuine ad cards from the /search/pc results.
+        # Navigation/category links elsewhere on the page are not listings.
+        card_text = clean_text(best.get_text(" ", strip=True))
+        if not PRICE_RE.search(card_text):
+            continue
+
         title = ""
         for node in [anchor, best]:
             for selector in ("h1", "h2", "h3", "h4", "[class*=title]", "[class*=name]"):
