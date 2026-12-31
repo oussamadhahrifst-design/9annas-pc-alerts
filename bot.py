@@ -98,6 +98,9 @@ def scrape_listings():
         card_text = clean_text(best.get_text(" ", strip=True))
         if not PRICE_RE.search(card_text):
             continue
+        # Exclude listings located in Lafayette (case-insensitive).
+        if re.search(r"\bLafayette\b", card_text, re.I):
+            continue
 
         title = ""
         for node in [anchor, best]:
