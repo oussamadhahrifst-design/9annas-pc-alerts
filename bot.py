@@ -147,6 +147,30 @@ def main():
 
     listings = scrape_listings()
     current = set(listings)
+
+    # One-time diagnostic: send a digest of the currently detected listings.
+    # This mode does not alter seen_items.json or the normal alert baseline.
+    if os.environ.get("SEND_TEST_DIGEST", "").lower() == "true":
+        lines = ["🧪 TEST — annonces PC détectées sur 9annas", ""]
+        for index, (url, title) in enumerate(sorted(listings.items()), start=1):
+            lines.append(f"{index}. {title}\\n{url}")
+        message = "\\n\\n".join(lines)
+        # Telegram messages are limited to 4096 characters; split safely.
+        chunks = []
+        current_chunk = ""
+        for line in lines:
+            candidate = f"{current_chunk}\\n\\n{line}" if current_chunk else line
+            if len(candidate) > 3800 and current_chunk:
+                chunks.append(current_chunk)
+                current_chunk = line
+            else:
+                current_chunk = candidate
+        if current_chunk:
+            chunks.append(current_chunk)
+        for chunk in chunks:
+            telegram_send(token, chat_id, chunk)
+        print(f"Test digest sent: {len(listings)} listings in {len(chunks)} Telegram message(s).")
+        return
     previous = load_seen()
     if previous is None:
         save_seen(current)
