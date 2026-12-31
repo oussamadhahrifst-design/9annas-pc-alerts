@@ -38,6 +38,21 @@ def save_seen(items):
     SEEN_FILE.write_text(json.dumps(sorted(items), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+
+def load_seen_file(path):
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return set(data) if isinstance(data, list) else set()
+    except (json.JSONDecodeError, OSError):
+        return set()
+
+
+def save_seen_file(path, items):
+    path.write_text(json.dumps(sorted(items), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def is_listing_url(url):
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in ("9annas.tn", "www.9annas.tn"):
@@ -130,6 +145,76 @@ def scrape_listings():
     return found
 
 
+
+FACEBOOK_SEARCH_URL = "https://www.facebook.com/marketplace/110341702326762/search/?query=pc"
+FACEBOOK_SEEN_FILE = Path("seen_facebook_items.json")
+FACEBOOK_ITEM_RE = re.compile(r"/marketplace/item/\\d+", re.I)
+
+
+def scrape_facebook_listings():
+    """Try the public Marketplace search without storing or requesting login credentials."""
+    found = {}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(
+            user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            locale="fr-FR",
+        )
+        try:
+            response = page.goto(FACEBOOK_SEARCH_URL, wait_until="domcontentloaded", timeout=TIMEOUT)
+            page.wait_for_timeout(9000)
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            page.wait_for_timeout(3000)
+            html = page.content()
+            final_url = page.url
+            status = response.status if response else "unknown"
+            page_title = clean_text(page.title())
+        finally:
+            browser.close()
+
+    soup = BeautifulSoup(html, "html.parser")
+    for anchor in soup.select("a[href]"):
+        href = (anchor.get("href") or "").strip()
+        if not FACEBOOK_ITEM_RE.search(href):
+            continue
+        url = urljoin(final_url, href.split("?", 1)[0]).split("#", 1)[0]
+        card = anchor
+        best = anchor
+        for _ in range(6):
+            parent = card.parent
+            if not getattr(parent, "get", None):
+                break
+            card = parent
+            candidate = clean_text(card.get_text(" ", strip=True))
+            if len(candidate) > len(clean_text(best.get_text(" ", strip=True))):
+                best = card
+            if len(candidate) > 25 and PRICE_RE.search(candidate):
+                break
+        card_text = clean_text(best.get_text(" ", strip=True))
+        if re.search(r"\\bLafayette\\b", card_text, re.I):
+            continue
+        title = ""
+        for selector in ("span[dir=auto]", "strong", "h2", "h3"):
+            for node in best.select(selector):
+                candidate = clean_text(node.get_text(" ", strip=True))
+                if 5 <= len(candidate) <= 180 and not PRICE_RE.fullmatch(candidate):
+                    title = candidate
+                    break
+            if title:
+                break
+        if not title:
+            title = card_text[:180]
+        if title and url not in found:
+            found[url] = title
+
+    print(f"Facebook Marketplace status: {status}; final URL: {final_url}; page title: {page_title}")
+    print(f"Facebook Marketplace item links detected: {len(found)}")
+    if not found:
+        print("Facebook page text:", clean_text(soup.get_text(" ", strip=True))[:500])
+        raise RuntimeError("Facebook Marketplace did not expose item cards; it may require login or block automated access.")
+    return found
+
+
 def telegram_send(token, chat_id, message):
     response = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -149,20 +234,27 @@ def main():
         raise RuntimeError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID secrets.")
 
     listings = scrape_listings()
-    current = set(listings)
+    facebook_listings = {}
+    try:
+        facebook_listings = scrape_facebook_listings()
+    except Exception as exc:
+        # Facebook access failures must not stop the existing 9annas monitor.
+        print(f"WARNING: Facebook Marketplace check failed: {exc}")
 
-    # One-time diagnostic: send a digest of the currently detected listings.
-    # This mode does not alter seen_items.json or the normal alert baseline.
     if os.environ.get("SEND_TEST_DIGEST", "").lower() == "true":
-        lines = ["🧪 TEST — annonces PC détectées sur 9annas", ""]
-        for index, (url, title) in enumerate(sorted(listings.items()), start=1):
-            lines.append(f"{index}. {title}\\n{url}")
-        message = "\\n\\n".join(lines)
-        # Telegram messages are limited to 4096 characters; split safely.
+        all_sources = [("9annas", listings), ("Facebook Marketplace", facebook_listings)]
+        lines = ["🧪 TEST — annonces PC détectées", ""]
+        for source, source_items in all_sources:
+            lines.append(f"--- {source} ---")
+            for index, (url, title) in enumerate(sorted(source_items.items()), start=1):
+                lines.append(f"{index}. {title}\n{url}")
+            if not source_items:
+                lines.append("Aucune annonce détectée.")
+            lines.append("")
         chunks = []
         current_chunk = ""
         for line in lines:
-            candidate = f"{current_chunk}\\n\\n{line}" if current_chunk else line
+            candidate = f"{current_chunk}\n\n{line}" if current_chunk else line
             if len(candidate) > 3800 and current_chunk:
                 chunks.append(current_chunk)
                 current_chunk = line
@@ -172,20 +264,29 @@ def main():
             chunks.append(current_chunk)
         for chunk in chunks:
             telegram_send(token, chat_id, chunk)
-        print(f"Test digest sent: {len(listings)} listings in {len(chunks)} Telegram message(s).")
-        return
-    previous = load_seen()
-    if previous is None:
-        save_seen(current)
-        print(f"Baseline saved: {len(current)} listings. No alerts sent.")
+        print(f"Test digest sent: {len(listings)} 9annas + {len(facebook_listings)} Facebook listings.")
         return
 
-    new_urls = current - previous
-    for url in sorted(new_urls):
-        telegram_send(token, chat_id, f"🆕 Nouvelle annonce PC sur 9annas\n\n{listings[url]}\n{url}")
-        print(f"Alert sent: {listings[url]}")
-    save_seen(previous | current)
-    print(f"Checked {len(current)} listings; {len(new_urls)} new.")
+    sources = [
+        ("9annas", listings, SEEN_FILE),
+        ("Facebook Marketplace", facebook_listings, FACEBOOK_SEEN_FILE),
+    ]
+    for source_name, source_items, seen_file in sources:
+        if not source_items:
+            print(f"{source_name}: no items available; existing history unchanged.")
+            continue
+        previous = load_seen_file(seen_file)
+        current_urls = set(source_items)
+        if previous is None:
+            save_seen_file(seen_file, current_urls)
+            print(f"{source_name}: baseline saved ({len(current_urls)} listings); no alerts sent.")
+            continue
+        new_urls = current_urls - previous
+        for url in sorted(new_urls):
+            telegram_send(token, chat_id, f"🆕 Nouvelle annonce PC — {source_name}\n\n{source_items[url]}\n{url}")
+            print(f"Alert sent ({source_name}): {source_items[url]}")
+        save_seen_file(seen_file, previous | current_urls)
+        print(f"{source_name}: checked {len(current_urls)} listings; {len(new_urls)} new.")
 
 
 if __name__ == "__main__":
