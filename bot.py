@@ -148,7 +148,7 @@ def scrape_listings():
 
 FACEBOOK_SEARCH_URL = "https://www.facebook.com/marketplace/110341702326762/search/?query=pc"
 FACEBOOK_SEEN_FILE = Path("seen_facebook_items.json")
-FACEBOOK_ITEM_RE = re.compile(r"/marketplace/item/\\d+", re.I)
+FACEBOOK_ITEM_RE = re.compile(r"/marketplace/item/\d+", re.I)
 
 
 def scrape_facebook_listings():
@@ -191,7 +191,7 @@ def scrape_facebook_listings():
             if len(candidate) > 25 and PRICE_RE.search(candidate):
                 break
         card_text = clean_text(best.get_text(" ", strip=True))
-        if re.search(r"\\bLafayette\\b", card_text, re.I):
+        if re.search(r"\bLafayette\b", card_text, re.I):
             continue
         title = ""
         for selector in ("span[dir=auto]", "strong", "h2", "h3"):
