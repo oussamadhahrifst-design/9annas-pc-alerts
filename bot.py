@@ -13,7 +13,6 @@ SEARCH_URL = "https://9annas.tn/search/pc"
 SEEN_FILE = Path("seen_items.json")
 TIMEOUT = 45000
 PRICE_RE = re.compile(r"\b\d[\d\s.,]*\s*(?:DT|TND)\b", re.I)
-GRAND_TUNIS_RE = re.compile(r"\b(?:tunis|ariana|ben\s+arous|manouba|la\s+marsa|carthage|sidi\s+bou\s+said|gammarth|le\s+kram|la\s+goulette|le\s+bardo|la\s+soukra|mnihla|raoued|ettadhamen|ezzahra|rades|megrine|mornag|hammam\s+lif|hammam\s+chott|bou\s+mhel|fouchana|den\s+den|oued\s+ellil|douar\s+hicher)\b", re.I)
 SKIP_PATHS = (
     "/search", "/category", "/categories", "/page", "/login",
     "/register", "/contact", "/about", "/privacy", "/terms",
@@ -37,21 +36,6 @@ def load_seen():
 
 def save_seen(items):
     SEEN_FILE.write_text(json.dumps(sorted(items), ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-
-def load_seen_file(path):
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return set(data) if isinstance(data, list) else set()
-    except (json.JSONDecodeError, OSError):
-        return set()
-
-
-def save_seen_file(path, items):
-    path.write_text(json.dumps(sorted(items), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def is_listing_url(url):
@@ -114,8 +98,8 @@ def scrape_listings():
         card_text = clean_text(best.get_text(" ", strip=True))
         if not PRICE_RE.search(card_text):
             continue
-        # Keep only listings whose displayed location belongs to Greater Tunis.
-        if not GRAND_TUNIS_RE.search(card_text):
+        # Exclude listings located in Lafayette (case-insensitive).
+        if re.search(r"\bLafayette\b", card_text, re.I):
             continue
 
         title = ""
@@ -146,7 +130,6 @@ def scrape_listings():
     return found
 
 
-
 def telegram_send(token, chat_id, message):
     response = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -166,17 +149,20 @@ def main():
         raise RuntimeError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID secrets.")
 
     listings = scrape_listings()
+    current = set(listings)
 
+    # One-time diagnostic: send a digest of the currently detected listings.
+    # This mode does not alter seen_items.json or the normal alert baseline.
     if os.environ.get("SEND_TEST_DIGEST", "").lower() == "true":
-        lines = ["🧪 TEST — annonces PC Grand Tunis (9annas)", ""]
+        lines = ["🧪 TEST — annonces PC détectées sur 9annas", ""]
         for index, (url, title) in enumerate(sorted(listings.items()), start=1):
-            lines.append(f"{index}. {title}\n{url}")
-        if not listings:
-            lines.append("Aucune annonce détectée.")
+            lines.append(f"{index}. {title}\\n{url}")
+        message = "\\n\\n".join(lines)
+        # Telegram messages are limited to 4096 characters; split safely.
         chunks = []
         current_chunk = ""
         for line in lines:
-            candidate = f"{current_chunk}\n\n{line}" if current_chunk else line
+            candidate = f"{current_chunk}\\n\\n{line}" if current_chunk else line
             if len(candidate) > 3800 and current_chunk:
                 chunks.append(current_chunk)
                 current_chunk = line
@@ -186,24 +172,20 @@ def main():
             chunks.append(current_chunk)
         for chunk in chunks:
             telegram_send(token, chat_id, chunk)
-        print(f"Test digest sent: {len(listings)} 9annas Grand Tunis listings.")
+        print(f"Test digest sent: {len(listings)} listings in {len(chunks)} Telegram message(s).")
+        return
+    previous = load_seen()
+    if previous is None:
+        save_seen(current)
+        print(f"Baseline saved: {len(current)} listings. No alerts sent.")
         return
 
-    if not listings:
-        print("9annas Grand Tunis: no matching listings; existing history unchanged.")
-        return
-    previous = load_seen_file(SEEN_FILE)
-    current_urls = set(listings)
-    if previous is None:
-        save_seen_file(SEEN_FILE, current_urls)
-        print(f"9annas Grand Tunis: baseline saved ({len(current_urls)} listings); no alerts sent.")
-        return
-    new_urls = current_urls - previous
+    new_urls = current - previous
     for url in sorted(new_urls):
-        telegram_send(token, chat_id, f"🆕 Nouvelle annonce PC — 9annas Grand Tunis\n\n{listings[url]}\n{url}")
-        print(f"Alert sent (9annas Grand Tunis): {listings[url]}")
-    save_seen_file(SEEN_FILE, previous | current_urls)
-    print(f"9annas Grand Tunis: checked {len(current_urls)} listings; {len(new_urls)} new.")
+        telegram_send(token, chat_id, f"🆕 Nouvelle annonce PC sur 9annas\n\n{listings[url]}\n{url}")
+        print(f"Alert sent: {listings[url]}")
+    save_seen(previous | current)
+    print(f"Checked {len(current)} listings; {len(new_urls)} new.")
 
 
 if __name__ == "__main__":
