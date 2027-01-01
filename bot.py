@@ -98,8 +98,11 @@ def scrape_listings():
         card_text = clean_text(best.get_text(" ", strip=True))
         if not PRICE_RE.search(card_text):
             continue
-        # Exclude listings located in Lafayette (case-insensitive).
-        if re.search(r"\bLafayette\b", card_text, re.I):
+
+        # Exclude Lafayette by checking the listing URL as well as card text.
+        # 9annas encodes the listing location in /details/<city>/...
+        listing_path = urlparse(url).path.lower()
+        if "/details/lafayette/" in listing_path or re.search(r"\bLafayette\b", card_text, re.I):
             continue
 
         title = ""
@@ -156,13 +159,12 @@ def main():
     if os.environ.get("SEND_TEST_DIGEST", "").lower() == "true":
         lines = ["🧪 TEST — annonces PC détectées sur 9annas", ""]
         for index, (url, title) in enumerate(sorted(listings.items()), start=1):
-            lines.append(f"{index}. {title}\\n{url}")
-        message = "\\n\\n".join(lines)
+            lines.append(f"{index}. {title}\n{url}")
         # Telegram messages are limited to 4096 characters; split safely.
         chunks = []
         current_chunk = ""
         for line in lines:
-            candidate = f"{current_chunk}\\n\\n{line}" if current_chunk else line
+            candidate = f"{current_chunk}\n\n{line}" if current_chunk else line
             if len(candidate) > 3800 and current_chunk:
                 chunks.append(current_chunk)
                 current_chunk = line
